@@ -149,6 +149,26 @@ class AuthFakeRedis:
 
 
 class LoginSecurityServiceTests(SimpleTestCase):
+    @override_settings(AUTH_CAPTCHA_ENABLED=True, AUTH_CAPTCHA_AFTER_FAILURES=3, AUTH_TURNSTILE_SECRET_KEY='test-secret')
+    @patch('apps.authentication.services.login_security.emit_security_alert')
+    @patch('apps.authentication.services.login_security.audit')
+    @patch('apps.authentication.services.login_security._redis')
+    def test_shared_ip_requires_captcha_after_three_failures(self, redis_factory, audit, alert):
+        from apps.authentication.services.login_security import check_login_attempt, record_failed_login, reset_failed_logins
+        store = AuthFakeRedis()
+        redis_factory.return_value = store
+        request = type('Request', (), {'META': {'REMOTE_ADDR': '192.0.2.10'}})()
+
+        self.assertFalse(record_failed_login(request, 'first@example.com'))
+        self.assertFalse(record_failed_login(request, 'second@example.com'))
+        self.assertTrue(record_failed_login(request, 'third@example.com'))
+
+        # A successful login for another account must not clear shared-IP protection.
+        reset_failed_logins('another@example.com')
+        with self.assertRaises(LoginRejected) as rejected:
+            check_login_attempt(request, 'another@example.com', None)
+        self.assertTrue(rejected.exception.captcha_required)
+
     @override_settings(AUTH_CAPTCHA_ENABLED=False, AUTH_CAPTCHA_AFTER_FAILURES=3)
     @patch('apps.authentication.services.login_security.time.sleep')
     @patch('apps.authentication.services.login_security.audit')
