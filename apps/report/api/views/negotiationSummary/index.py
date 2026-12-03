@@ -21,6 +21,7 @@ from datetime import datetime
 import logging
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
+from apps.operation.utils.penny_allocation import as_decimal
 
 # Configurar el logger
 logger = logging.getLogger(__name__)
@@ -37,6 +38,16 @@ console_handler.setFormatter(formatter)
 # Añadir el handler al logger
 logger.addHandler(console_handler)
 
+
+def pdf_summary_totals(summary, deposits):
+    """Use current source values, not the deprecated settlement snapshots."""
+    total_deposits = sum((as_decimal(deposit.amount) for deposit in deposits if deposit.state), as_decimal(0))
+    return {
+        'totalDiscounts': summary.totalDiscounts,
+        'totalDeposits': total_deposits,
+        'total': summary.total,
+        'pendingToDeposit': as_decimal(summary.total) - total_deposits - as_decimal(summary.manualAdjustment),
+    }
 
 
 class NegotiationSummaryAV(BaseAV):
@@ -373,6 +384,7 @@ class NegotiationSummaryAV(BaseAV):
                 negotiationSummary = NegotiationSummary.objects.get(opId=request.query_params['pdf'])
                 # get the emitter deposits
                 emitterDeposits = EmitterDeposit.objects.filter(operation__opId=request.query_params['pdf'])
+                pdf_totals = pdf_summary_totals(negotiationSummary, emitterDeposits)
                 # get the pending Accounts
                 pendingAccounts = PendingAccount.objects.filter(opId=request.query_params['pdf'])
                 data = {
@@ -422,10 +434,7 @@ class NegotiationSummaryAV(BaseAV):
                     'retIca': negotiationSummary.settledRetIca if negotiationSummary.settledRetIca is not None else negotiationSummary.retIca,
                     'retFte': negotiationSummary.settledRetFte if negotiationSummary.settledRetFte is not None else negotiationSummary.retFte,
                     'billValue': negotiationSummary.settledBillValue if negotiationSummary.settledBillValue is not None else negotiationSummary.billValue,
-                    'totalDiscounts': negotiationSummary.settledTotalDiscounts if negotiationSummary.settledTotalDiscounts is not None else negotiationSummary.totalDiscounts,
-                    'totalDeposits': negotiationSummary.totalDeposits,
-                    'total': negotiationSummary.settledTotal if negotiationSummary.settledTotal is not None else negotiationSummary.total,
-                    'pendingToDeposit': negotiationSummary.settledPendingToDeposit if negotiationSummary.settledPendingToDeposit is not None else negotiationSummary.pendingToDeposit,
+                    **pdf_totals,
                     'observations': negotiationSummary.observations if negotiationSummary.observations else 'SIN OBSERVACIONES',
                     'billId': negotiationSummary.billId,
                     
@@ -475,7 +484,7 @@ class NegotiationSummaryAV(BaseAV):
                         'beneficiary': x.beneficiary,
                         'bankAccount':f'{x.bank.description} - {x.accountNumber}',
                         'date': x.date,
-                        'amount': x.settledAmount if x.settledAmount is not None else x.amount,
+                        'amount': x.amount,
                         'state':x.state,# este es el que permite tener los depositos que corresponden
                     })
 
