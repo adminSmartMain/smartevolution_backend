@@ -20,6 +20,7 @@ from apps.report.models import NegotiationSummary, PendingAccount
 from datetime import datetime
 import logging
 from django.db import transaction
+from rest_framework.exceptions import ValidationError
 
 # Configurar el logger
 logger = logging.getLogger(__name__)
@@ -552,10 +553,14 @@ class NegotiationSummaryAV(BaseAV):
                 serializer.save()
                 return response({'error': False, 'message': 'Resumen de Negociación creado','data': request.data}, 200)
             else:
-                return response({'error': True, 'message': serializer.errors}, 500)
-        except Exception as e:
+                return response({'error': True, 'message': serializer.errors}, 400)
+        except ValidationError as exc:
             transaction.set_rollback(True)
-            return response({'error': True, 'message': str(e)}, 500)
+            return response({'error': True, 'message': exc.detail}, 400)
+        except Exception:
+            transaction.set_rollback(True)
+            logger.exception('Error al crear resumen de negociación')
+            return response({'error': True, 'message': 'No fue posible crear el resumen de negociación.'}, 500)
 
     @checkRole(['admin'])
     def delete(self, request, pk):
@@ -571,12 +576,19 @@ class NegotiationSummaryAV(BaseAV):
     def patch(self, request, pk):
         try:
             data = NegotiationSummary.objects.get(pk=pk)
-            serializer = NegotiationSummarySerializer(data, data=request.data, context={'request': request})
+            serializer = NegotiationSummarySerializer(data, data=request.data, context={'request': request}, partial=True)
             if serializer.is_valid():
                 serializer.save()
                 return response({'error': False, 'data': "Resumen de Negociación actualizado"}, 200)
             else:
-                return response({'error': True, 'message': serializer.errors}, 500)
-        except Exception as e:
+                return response({'error': True, 'message': serializer.errors}, 400)
+        except ValidationError as exc:
             transaction.set_rollback(True)
-            return response({'error': True, 'message': str(e)}, 500)
+            return response({'error': True, 'message': exc.detail}, 400)
+        except NegotiationSummary.DoesNotExist:
+            transaction.set_rollback(True)
+            return response({'error': True, 'message': 'El resumen de negociación no existe.'}, 404)
+        except Exception:
+            transaction.set_rollback(True)
+            logger.exception('Error al actualizar resumen de negociación')
+            return response({'error': True, 'message': 'No fue posible actualizar el resumen de negociación.'}, 500)
