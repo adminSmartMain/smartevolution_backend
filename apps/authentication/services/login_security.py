@@ -263,6 +263,7 @@ def record_failed_login(request, email, user=None):
         f"auth:login:failures:ip:{_ip_identifier(ip)}",
         settings.AUTH_LOGIN_FAILURE_WINDOW_SECONDS,
     )
+    captcha_required = settings.AUTH_CAPTCHA_ENABLED and max(failures, ip_failures) >= settings.AUTH_CAPTCHA_AFTER_FAILURES
     alert_failures = _increment_with_ttl(
         client,
         f"auth:login:failures-alert:ip:{_ip_identifier(ip)}",
@@ -321,8 +322,8 @@ def record_failed_login(request, email, user=None):
         # password verification. Later attempts are rejected from Redis before
         # authentication work, preventing worker exhaustion during an attack.
         time.sleep(retry_after)
-        raise LoginRejected(retry_after=retry_after, captcha_required=settings.AUTH_CAPTCHA_ENABLED and failures >= settings.AUTH_CAPTCHA_AFTER_FAILURES)
-    return settings.AUTH_CAPTCHA_ENABLED and failures >= settings.AUTH_CAPTCHA_AFTER_FAILURES
+        raise LoginRejected(retry_after=retry_after, captcha_required=captcha_required)
+    return captcha_required
 
 
 def reset_failed_logins(email):

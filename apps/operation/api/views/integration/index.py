@@ -124,6 +124,7 @@ class OperationIntegrationAV(GenericAPIView):
                     'daysOP': x['operationDays'],
                     'VRBuy': x['settledPresentValueInvestor'] if x['settledPresentValueInvestor'] is not None else x['presentValueInvestor'],
                     'VRFuture': x['settledPayedAmount'] if x['settledPayedAmount'] is not None else x['payedAmount'],
+                    'VRAmount': x['amount'],
                     'totalGM': x['settledGM'] if x['settledGM'] is not None else x['GM']
                 })        
             for x in emitterDeposits:

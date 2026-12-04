@@ -20,6 +20,8 @@ from apps.report.models import NegotiationSummary, PendingAccount
 from datetime import datetime
 import logging
 from django.db import transaction
+from rest_framework.exceptions import ValidationError
+from apps.operation.utils.penny_allocation import as_decimal
 
 # Configurar el logger
 logger = logging.getLogger(__name__)
@@ -36,6 +38,16 @@ console_handler.setFormatter(formatter)
 # Añadir el handler al logger
 logger.addHandler(console_handler)
 
+
+def pdf_summary_totals(summary, deposits):
+    """Use current source values, not the deprecated settlement snapshots."""
+    total_deposits = sum((as_decimal(deposit.amount) for deposit in deposits if deposit.state), as_decimal(0))
+    return {
+        'totalDiscounts': summary.totalDiscounts,
+        'totalDeposits': total_deposits,
+        'total': summary.total,
+        'pendingToDeposit': as_decimal(summary.total) - total_deposits - as_decimal(summary.manualAdjustment),
+    }
 
 
 class NegotiationSummaryAV(BaseAV):
@@ -372,6 +384,7 @@ class NegotiationSummaryAV(BaseAV):
                 negotiationSummary = NegotiationSummary.objects.get(opId=request.query_params['pdf'])
                 # get the emitter deposits
                 emitterDeposits = EmitterDeposit.objects.filter(operation__opId=request.query_params['pdf'])
+                pdf_totals = pdf_summary_totals(negotiationSummary, emitterDeposits)
                 # get the pending Accounts
                 pendingAccounts = PendingAccount.objects.filter(opId=request.query_params['pdf'])
                 data = {
@@ -421,10 +434,7 @@ class NegotiationSummaryAV(BaseAV):
                     'retIca': negotiationSummary.settledRetIca if negotiationSummary.settledRetIca is not None else negotiationSummary.retIca,
                     'retFte': negotiationSummary.settledRetFte if negotiationSummary.settledRetFte is not None else negotiationSummary.retFte,
                     'billValue': negotiationSummary.settledBillValue if negotiationSummary.settledBillValue is not None else negotiationSummary.billValue,
-                    'totalDiscounts': negotiationSummary.settledTotalDiscounts if negotiationSummary.settledTotalDiscounts is not None else negotiationSummary.totalDiscounts,
-                    'totalDeposits': negotiationSummary.totalDeposits,
-                    'total': negotiationSummary.settledTotal if negotiationSummary.settledTotal is not None else negotiationSummary.total,
-                    'pendingToDeposit': negotiationSummary.settledPendingToDeposit if negotiationSummary.settledPendingToDeposit is not None else negotiationSummary.pendingToDeposit,
+                    **pdf_totals,
                     'observations': negotiationSummary.observations if negotiationSummary.observations else 'SIN OBSERVACIONES',
                     'billId': negotiationSummary.billId,
                     
@@ -462,6 +472,7 @@ class NegotiationSummaryAV(BaseAV):
                         'daysOP': x['operationDays'],
                         'VRBuy': x['settledPresentValueInvestor'] if x['settledPresentValueInvestor'] is not None else x['presentValueInvestor'],
                         'VRFuture': x['settledPayedAmount'] if x['settledPayedAmount'] is not None else x['payedAmount'],
+                        'VRAmount': x['amount'],
                         'totalGM': x['settledGM'] if x['settledGM'] is not None else x['GM'],
                         'investor':x['investor'],
                         'Desc':x['payedPercent'],
@@ -474,7 +485,7 @@ class NegotiationSummaryAV(BaseAV):
                         'beneficiary': x.beneficiary,
                         'bankAccount':f'{x.bank.description} - {x.accountNumber}',
                         'date': x.date,
-                        'amount': x.settledAmount if x.settledAmount is not None else x.amount,
+                        'amount': x.amount,
                         'state':x.state,# este es el que permite tener los depositos que corresponden
                     })
 
@@ -552,10 +563,14 @@ class NegotiationSummaryAV(BaseAV):
                 serializer.save()
                 return response({'error': False, 'message': 'Resumen de Negociación creado','data': request.data}, 200)
             else:
-                return response({'error': True, 'message': serializer.errors}, 500)
-        except Exception as e:
+                return response({'error': True, 'message': serializer.errors}, 400)
+        except ValidationError as exc:
             transaction.set_rollback(True)
-            return response({'error': True, 'message': str(e)}, 500)
+            return response({'error': True, 'message': exc.detail}, 400)
+        except Exception:
+            transaction.set_rollback(True)
+            logger.exception('Error al crear resumen de negociación')
+            return response({'error': True, 'message': 'No fue posible crear el resumen de negociación.'}, 500)
 
     @checkRole(['admin'])
     def delete(self, request, pk):
@@ -571,12 +586,19 @@ class NegotiationSummaryAV(BaseAV):
     def patch(self, request, pk):
         try:
             data = NegotiationSummary.objects.get(pk=pk)
-            serializer = NegotiationSummarySerializer(data, data=request.data, context={'request': request})
+            serializer = NegotiationSummarySerializer(data, data=request.data, context={'request': request}, partial=True)
             if serializer.is_valid():
                 serializer.save()
                 return response({'error': False, 'data': "Resumen de Negociación actualizado"}, 200)
             else:
-                return response({'error': True, 'message': serializer.errors}, 500)
-        except Exception as e:
+                return response({'error': True, 'message': serializer.errors}, 400)
+        except ValidationError as exc:
             transaction.set_rollback(True)
-            return response({'error': True, 'message': str(e)}, 500)
+            return response({'error': True, 'message': exc.detail}, 400)
+        except NegotiationSummary.DoesNotExist:
+            transaction.set_rollback(True)
+            return response({'error': True, 'message': 'El resumen de negociación no existe.'}, 404)
+        except Exception:
+            transaction.set_rollback(True)
+            logger.exception('Error al actualizar resumen de negociación')
+            return response({'error': True, 'message': 'No fue posible actualizar el resumen de negociación.'}, 500)
