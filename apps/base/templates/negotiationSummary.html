@@ -338,11 +338,11 @@
                         <tbody>
                             <tr style="font-weight: bold;">
                                 <td style="height: 20px;">Total Descuentos</td>
-                                <td style="text-align: right;">{{negotiationSummary.totalDiscounts|intcomma}}</td>
+                                <td style="text-align: right;">{{negotiationSummary.totalDiscounts|floatformat:0|intcomma}}</td>
                             </tr>
                             <tr style="font-weight: bold; background-color: #e7e7e7;">
                                 <td style="height: 20px;">TOTAL A DESEMBOLSAR</td>
-                                <td style="text-align: right;">{{negotiationSummary.total|intcomma}}</td>
+                                <td style="text-align: right;">{{negotiationSummary.total|floatformat:0|intcomma}}</td>
                             </tr>
                         </tbody>
                     </table>
@@ -416,11 +416,11 @@
                         <tbody>
                             <tr style="font-weight: bold;">
                                 <td style="height: 20px;">Total Consignaciones</td>
-                                <td style="text-align: right;">{{negotiationSummary.totalDeposits|intcomma}}</td>
+                                <td style="text-align: right;">{{negotiationSummary.totalDeposits|floatformat:0|intcomma}}</td>
                             </tr>
                             <tr style="font-weight: bold; background-color: #e7e7e7;">
                                 <td style="height: 20px;">PENDIENTE POR DESEMBOLSAR</td>
-                                <td>{{negotiationSummary.pendingToDeposit|intcomma}}</td>
+                                <td>{{negotiationSummary.pendingToDeposit|floatformat:0|intcomma}}</td>
                             </tr>
                         </tbody>
                     </table>
@@ -598,7 +598,7 @@
                                 <td style="text-align: center;font-size: 8px;">{{x.daysOP}}</td>
                                 <td style="text-align: center; width: 10%;font-size: 8px;">{{x.VRBuy|intcomma}}</td>
                                 <td style="text-align: center; width: 10%;font-size: 8px;">{{x.VRFuture|intcomma}}</td>
-                                <td style="text-align: center; width: 10%;font-size: 8px;">{{x.totalGM|intcomma}}</td>
+                                <td style="text-align: center; width: 10%;font-size: 8px;">{{x.VRAmount|floatformat:0|intcomma}}</td>
                             </tr>
                             {% endfor %}
                         </table>
