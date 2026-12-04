@@ -21,6 +21,10 @@ jobs:
           script: |
             set -eu
             cd "${{secrets.PROD_FOLDER}}"
+
+            echo '${{ secrets.DOT_ENV_PROD }}' > core/.env
+            chmod 600 core/.env
+
             git fetch origin main
             script_file=$(mktemp)
             trap 'rm -f "$script_file"' EXIT
