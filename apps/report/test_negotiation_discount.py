@@ -21,7 +21,7 @@ class DiscountUpdateTests(SimpleTestCase):
         )
         self.user = SimpleNamespace(id='user', email='user@example.com')
 
-    def run_update(self, incoming, existing=(), deposits=(), expected=None):
+    def run_update(self, incoming, existing=(), deposits=(), expected=None, **changes):
         request = SimpleNamespace(user=self.user, data={
             'pendingAccounts': incoming,
             'expectedPendingAccounts': expected if expected is not None else [
@@ -43,8 +43,31 @@ class DiscountUpdateTests(SimpleTestCase):
                 return serializer
 
             serializer_class.side_effect = build_serializer
-            result = NegotiationSummarySerializer(context={'request': request}).update(self.summary, {})
+            result = NegotiationSummarySerializer(context={'request': request}).update(self.summary, changes)
             return result, audit
+
+    def test_invoice_number_can_be_updated_and_cleared(self):
+        for number in ('FE-0012A', ''):
+            result, _ = self.run_update([], billId=number)
+            self.assertEqual(result.billId, number)
+            self.assertIn('billId', result.save.call_args.kwargs['update_fields'])
+
+    def test_omitted_invoice_number_is_preserved(self):
+        self.summary.billId = 'FE-0012A'
+        result, _ = self.run_update([], observations='Actualizado')
+        self.assertEqual(result.billId, 'FE-0012A')
+        self.assertNotIn('billId', result.save.call_args.kwargs['update_fields'])
+
+    def test_invoice_prefix_alone_is_empty(self):
+        for number in ('FE-', ''):
+            serializer = NegotiationSummarySerializer(data={'billId': number}, partial=True)
+            serializer.is_valid(raise_exception=True)
+            self.assertEqual(serializer.validated_data['billId'], '')
+
+    def test_invoice_edit_cannot_change_amounts(self):
+        with self.assertRaises(ValidationError):
+            self.run_update([], billId='FE-0012A', billValue=99)
+        self.summary.save.assert_not_called()
 
     def test_add_discount_preserves_operation_values_with_deposits(self):
         result, audit = self.run_update([{'amount': 23998450}], deposits=[SimpleNamespace(amount=1000000)])
