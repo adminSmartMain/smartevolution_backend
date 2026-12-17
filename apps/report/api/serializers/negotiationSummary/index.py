@@ -39,6 +39,11 @@ class NegotiationSummarySerializer(serializers.ModelSerializer):
     class Meta:
         model = NegotiationSummary
         fields = '__all__'
+        extra_kwargs = {'billId': {'allow_blank': True}}
+
+    def validate_billId(self, value):
+        # Older clients send the prefix alone before an invoice is issued.
+        return '' if value.upper() == 'FE-' else value
 
     def create(self, validated_data):
         self._apply_settlement(validated_data)
@@ -59,7 +64,7 @@ class NegotiationSummarySerializer(serializers.ModelSerializer):
         instance = NegotiationSummary.objects.select_for_update().get(pk=instance.pk)
         if validated_data.get('opId', instance.opId) != instance.opId:
             raise serializers.ValidationError({'opId': 'No se puede cambiar la operación del resumen.'})
-        if set(validated_data) - {'opId', 'observations'}:
+        if set(validated_data) - {'opId', 'observations', 'billId'}:
             raise serializers.ValidationError({'detail': 'No se pueden modificar los valores originales de la operación.'})
         incoming = self.context['request'].data.get('pendingAccounts')
         if not isinstance(incoming, list):
@@ -118,8 +123,12 @@ class NegotiationSummarySerializer(serializers.ModelSerializer):
         instance.observations = validated_data.get('observations', instance.observations)
         instance.user_updated_at = self.context['request'].user
         instance.updated_at = timezone.now()
-        instance.save(update_fields=['totalDiscounts', 'total', 'totalDeposits', 'pendingToDeposit',
-                                     'observations', 'user_updated_at', 'updated_at'])
+        update_fields = ['totalDiscounts', 'total', 'totalDeposits', 'pendingToDeposit',
+                         'observations', 'user_updated_at', 'updated_at']
+        if 'billId' in validated_data:
+            instance.billId = validated_data['billId']
+            update_fields.append('billId')
+        instance.save(update_fields=update_fields)
         discounts_after = [snapshot(item) for item in saved]
         if discounts_before != discounts_after:
             OperationLog.objects.create(

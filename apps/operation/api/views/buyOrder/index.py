@@ -426,6 +426,7 @@ class BuyOrderWebhookAV(BaseAV):
                     'retIca': negotiationSummary.settledRetIca if negotiationSummary.settledRetIca is not None else negotiationSummary.retIca,
                     'retFte': negotiationSummary.settledRetFte if negotiationSummary.settledRetFte is not None else negotiationSummary.retFte,
                     'billValue': negotiationSummary.settledBillValue if negotiationSummary.settledBillValue is not None else negotiationSummary.billValue,
+                    'billId': negotiationSummary.billId,
                     'totalDiscounts': negotiationSummary.settledTotalDiscounts if negotiationSummary.settledTotalDiscounts is not None else negotiationSummary.totalDiscounts,
                     'total': negotiationSummary.settledTotal if negotiationSummary.settledTotal is not None else negotiationSummary.total,
                     'pendingToDeposit': negotiationSummary.settledPendingToDeposit if negotiationSummary.settledPendingToDeposit is not None else negotiationSummary.pendingToDeposit,
