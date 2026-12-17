@@ -312,7 +312,7 @@
                                 <td style="text-align: center;">Fecha</td>
                                 <td style="text-align: center;">Monto</td>
                             </tr>
-                            {% for x in pendingAccounts|slice:":5" %}
+                            {% for x in pendingAccounts %}
                                 
                             <tr>
 
@@ -380,17 +380,17 @@
                                     <td style="text-align: center; ">Fecha</td>
                                     <td style="text-align: center; ">Monto</td>
                                 </tr>
-                                {% for x in emitterDeposits|slice:":5" %}
+                                {% for x in emitterDeposits %}
                                     {% if x.state == 1 %}
                                     <tr style="height: 20px;">
-                                        <td style="text-align: left; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                                        <td style="text-align: left; font-size: 10px; overflow-wrap: anywhere;">
                                             {{ x.beneficiary }}
                                         </td>
                                         <td style="text-align: center; font-size: 10px">
                                             {{ x.bankAccount }}
                                         </td>
                                         <td style="text-align: center; font-size: 10px;">
-                                            {{ x.date|date:'m/d/Y' }}
+                                            {{ x.date|date:'d/m/Y' }}
                                         </td>
                                         <td style="text-align: center; font-size: 10px;">
                                             {{ x.amount|floatformat|intcomma }}
@@ -451,6 +451,7 @@
     
 
     <!-- Reporte de compra -->
+    {% if sellReport.billsList %}
     <center class="wrapper" style="page-break-before: always;"
 
         <table class="main" width="100%" style="padding: 20px; margin: auto;">
@@ -666,6 +667,7 @@
     </center>
 
 </div>
+{% endif %}
 </body>
 
 </html>
