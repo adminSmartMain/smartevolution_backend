@@ -10,7 +10,8 @@ from apps.misc.api.serializers.index import BankSerializer, AccountTypeSerialize
 from django.utils import timezone
 from apps.base.utils.index import gen_uuid
 # Exceptions
-from apps.base.exceptions import HttpException
+from django.utils.dateparse import parse_datetime
+from apps.operation.models import OperationLog
 from apps.operation.utils.penny_allocation import as_decimal, round_cop
 from apps.report.models import NegotiationSummary
 
@@ -19,6 +20,7 @@ class EmitterDepositSerializer(serializers.ModelSerializer):
     class Meta:
         model  = EmitterDeposit
         fields = "__all__"
+        read_only_fields = ('state', 'settledAmount', 'edId', 'user_created_at', 'user_updated_at', 'updated_at')
 
     def validate_amount(self, value):
         amount = as_decimal(value)
@@ -30,13 +32,14 @@ class EmitterDepositSerializer(serializers.ModelSerializer):
         return float(amount)
 
     def validate(self, attrs):
-        operation = attrs.get('operation', getattr(self.instance, 'operation', None))
+        operation = attrs['operation'] if 'operation' in attrs else getattr(self.instance, 'operation', None)
         amount = attrs.get('amount', getattr(self.instance, 'amount', None))
-        if not operation or amount is None:
-            return attrs
-
-        summary = NegotiationSummary.objects.filter(opId=operation.opId).first()
-        if not summary:
+        if not operation or (self.instance and operation.pk != self.instance.operation_id):
+            raise serializers.ValidationError({'operation': 'El giro debe conservar su operación.'})
+        if self.instance:
+            check_version(self.instance, self.initial_data)
+        summary = self.context.get('summary')
+        if not summary or amount is None:
             return attrs
 
         deposits = EmitterDeposit.objects.filter(operation__opId=operation.opId, state=True)
@@ -53,98 +56,76 @@ class EmitterDepositSerializer(serializers.ModelSerializer):
             })
         return attrs
     
+    def _save_control(self, deposit):
+        data = self.initial_data
+        if not data.get('account'):
+            return
+        controls = list(AccountingControl.objects.select_for_update().filter(emitterDeposit=deposit))
+        if len(controls) > 1:
+            raise serializers.ValidationError({'account': 'El giro tiene controles duplicados. Requiere conciliación.'})
+        payload = {'account': data['account'], 'emitterDeposit': deposit.pk}
+        if 'egressType' in data:
+            payload['type'] = data['egressType']
+        if 'observations' in data:
+            payload['observations'] = data['observations'] or ''
+        control = AccountingControlSerializer(controls[0] if controls else None, data=payload,
+                                              partial=bool(controls), context=self.context)
+        control.is_valid(raise_exception=True)
+        control.save()
+
     def create(self, validated_data):
-        # validate amount of the deposit is lesser than the amount of the operation
-        # TODO: validate the amount of the deposit is lesser than the amount of the operation when the operation view is created
-        #if validated_data['amount'] > validated_data['operation'].amount:
-        #    raise HttpException(400, 'El monto del giro no puede ser mayor al monto de la operación')
-        validated_data['id'] = gen_uuid()
-        validated_data['created_at'] = timezone.now()
-        validated_data['user_created_at'] = self.context['request'].user
-
-        # get the last deposit id
-        try:
-            last_deposit = EmitterDeposit.objects.all().order_by('-edId').first()
-            if last_deposit.edId != None:
-                validated_data['edId'] = last_deposit.edId + 1
-        except EmitterDeposit.DoesNotExist:
-            validated_data['edId'] = 1
-        except Exception as e:
-            validated_data['edId'] = 1
-
-        # create the deposit
-        EmitterDeposit.objects.create(**validated_data)
-        if validated_data.get('operation'):
-            self._sync_summary_balance(validated_data['operation'].opId)
-        # Create the accounting control for the deposit
-        
-        if self.context['request'].data['account'] != None:  
-            accountingControlData = {
-                'account'        : self.context['request'].data['account'],
-                'type'           : self.context['request'].data['egressType'],
-                'observations'   : self.context['request'].data['observations'],
-                'emitterDeposit' : validated_data['id']
-            }
-            accountingControl = AccountingControlSerializer(data=accountingControlData, context={'request': self.context['request']})
-            if accountingControl.is_valid():
-                accountingControl.save() 
-            else:
-                raise HttpException(400, accountingControl.errors)
-        # save the deposit
-        return validated_data
+        last = EmitterDeposit.objects.select_for_update().exclude(edId=None).order_by('-edId').first()
+        deposit = EmitterDeposit.objects.create(
+            id=self.context.get('request_id') or gen_uuid(), edId=last.edId + 1 if last else 1,
+            user_created_at=self.context['request'].user, **validated_data)
+        self._save_control(deposit)
+        record_change(deposit, self.context, 'CREATE_DEPOSIT')
+        return deposit
 
     def update(self, instance, validated_data):
-        instance.updated_at      = timezone.now()
+        before = snapshot(instance)
+        instance.updated_at = timezone.now()
         instance.user_updated_at = self.context['request'].user
-        # update the accounting control for the deposit
-        if self.context['request'].data['account'] != None:
-            try:
-                getAccountingControl = AccountingControl.objects.get(emitterDeposit_id=instance.id)
-                accountingControlData = {
-                    'account'        : self.context['request'].data['account'] if self.context['request'].data['account'] != None else accountingControl.account,
-                    'type'           : self.context['request'].data['egressType'] if self.context['request'].data['egressType'] != None else accountingControl.type,
-                    'observations'   : self.context['request'].data['observations'] if self.context['request'].data['observations'] != None  else "",
-                    'emitterDeposit' : instance.id
-                }
-            except:
-                accountingControlData = {
-                    'account'        : self.context['request'].data['account'] if self.context['request'].data['account'] != None else None,
-                    'type'           : self.context['request'].data['egressType'] if self.context['request'].data['egressType'] != None else None ,
-                    'observations'   : self.context['request'].data['observations'] if self.context['request'].data['observations'] != None else "",
-                    'emitterDeposit' : instance.id
-                }
-                accountingControl = AccountingControlSerializer(data=accountingControlData, context={'request': self.context['request']})
-                if accountingControl.is_valid():
-                    accountingControl.save() 
-                else:
-                    raise HttpException(400, accountingControl.errors)
-            serializer = AccountingControlSerializer(getAccountingControl, data=accountingControlData, context={'request': self.context['request']}, partial=True)
-            if serializer.is_valid():
-                serializer.save()
-            else:
-                raise HttpException(400, serializer.errors)
-        updated = super().update(instance, validated_data)
-        if updated.operation:
-            self._sync_summary_balance(updated.operation.opId)
-        return updated
+        deposit = super().update(instance, validated_data)
+        self._save_control(deposit)
+        record_change(deposit, self.context, 'UPDATE_DEPOSIT', before)
+        return deposit
 
-    @staticmethod
-    def _sync_summary_balance(op_id):
-        summary = NegotiationSummary.objects.filter(opId=op_id).first()
-        if not summary:
-            return
-        total_deposits = sum(
-            (as_decimal(deposit.amount)
-             for deposit in EmitterDeposit.objects.filter(operation__opId=op_id, state=True)),
-            as_decimal(0),
-        )
-        total = as_decimal(summary.total)
-        adjustment = as_decimal(getattr(summary, 'manualAdjustment', 0))
-        pending = round_cop(total - total_deposits - adjustment)
-        summary.totalDeposits = int(total_deposits)
-        summary.pendingToDeposit = int(pending)
+
+def check_version(deposit, data):
+    if not deposit.state:
+        raise serializers.ValidationError({'detail': 'El giro ya está anulado.'})
+    if 'expectedUpdatedAt' in data:
+        value = data['expectedUpdatedAt']
+        try:
+            expected = parse_datetime(value) if value else None
+        except (ValueError, TypeError):
+            expected = None
+        if (value and expected is None) or expected != deposit.updated_at:
+            raise serializers.ValidationError({'detail': 'El giro cambió. Recarga el resumen.'})
+
+
+def snapshot(row):
+    return {'id': str(row.pk), 'amount': str(row.amount), 'state': row.state,
+            'date': str(row.date), 'operation': str(row.operation_id)}
+
+
+def record_change(deposit, context, action, before=None):
+    user = context['request'].user
+    summary = context['summary']
+    if summary:
+        from apps.report.negotiation import pdf_summary_totals
+        totals = pdf_summary_totals(summary, EmitterDeposit.objects.filter(
+            operation__opId=summary.opId, state=True))
+        summary.totalDeposits = totals['totalDeposits']
+        summary.pendingToDeposit = round_cop(totals['pendingToDeposit'])
+        summary.updated_at = timezone.now()
         summary.save(update_fields=['totalDeposits', 'pendingToDeposit', 'updated_at'])
-
+    OperationLog.objects.create(
+        id=gen_uuid(), opId=deposit.operation.opId, source='SETTLEMENT', action=action,
+        status='SUCCESS', message='Movimiento de giro del emisor',
+        extra_data={'before': before, 'after': snapshot(deposit)},
+        user_email=user.email, user_id_ref=str(user.pk))
 
 
 class EmitterDepositReadOnlySerializer(serializers.ModelSerializer):
@@ -173,11 +154,4 @@ class EmitterDepositNSSerializer(serializers.ModelSerializer):
         fields = "__all__"
 
     def get_accounting_controls(self, obj):
-        try:
-            accountingControls = AccountingControl.objects.filter(emitterDeposit_id=obj.id)
-            serializer = AccountingControlSerializer(accountingControls, many=True)
-            return serializer.data
-        except AccountingControl.DoesNotExist:
-            return None
-        except Exception as e:
-            return None
+        return AccountingControlSerializer(obj.accountingcontrol_set.all(), many=True).data

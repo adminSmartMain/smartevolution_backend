@@ -2,26 +2,22 @@
 from apps.operation.api.serializers.preOperation.index import PreOperationReadOnlySerializer
 from apps.administration.api.serializers.emitterDeposit.index import EmitterDepositNSSerializer
 from apps.report.api.serializers.negotiationSummary.index import NegotiationSummarySerializer, NegotiationSummaryReadOnlySerializer
-from apps.administration.api.serializers.accountingControl.index import AccountingControlSerializer
 # Utils
 from apps.base.utils.index import response, checkTypeIdentity, BaseAV
 from django.template.loader import get_template
-from apps.base.utils.index import response, BaseAV, gen_uuid, pdfToBase64
-import requests
+from apps.base.utils.index import pdfToBase64
 # Decorators
 from apps.base.decorators.index import checkRole
 # Models
 from apps.operation.models import PreOperation
 from apps.report.models import NegotiationSummary
 from apps.client.models import RiskProfile
-from apps.administration.models import EmitterDeposit, AccountingControl
-from apps.client.models import LegalRepresentative
-from apps.report.models import NegotiationSummary, PendingAccount
-from datetime import datetime
+from apps.administration.models import EmitterDeposit
 import logging
+from apps.report.negotiation import pdf_summary_totals, summary_context
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
-from apps.operation.utils.penny_allocation import as_decimal
+from django.db.models.deletion import ProtectedError
 
 # Configurar el logger
 logger = logging.getLogger(__name__)
@@ -39,17 +35,6 @@ console_handler.setFormatter(formatter)
 logger.addHandler(console_handler)
 
 
-def pdf_summary_totals(summary, deposits):
-    """Use current source values, not the deprecated settlement snapshots."""
-    total_deposits = sum((as_decimal(deposit.amount) for deposit in deposits if deposit.state), as_decimal(0))
-    return {
-        'totalDiscounts': summary.totalDiscounts,
-        'totalDeposits': total_deposits,
-        'total': summary.total,
-        'pendingToDeposit': as_decimal(summary.total) - total_deposits - as_decimal(summary.manualAdjustment),
-    }
-
-
 class NegotiationSummaryAV(BaseAV):
     @checkRole(['admin'])
     def get(self, request):
@@ -62,7 +47,8 @@ class NegotiationSummaryAV(BaseAV):
                 
                 # get the operation
                 operation = PreOperation.objects.filter(opId=request.query_params['opId'])
-                # get the serializer
+                if not operation.exists():
+                    return response({'error': True, 'message': 'La operación no existe.'}, 404)
                 serializer = PreOperationReadOnlySerializer(operation, many=True)
                 # Prepare the data
                 # emitter
@@ -147,8 +133,17 @@ class NegotiationSummaryAV(BaseAV):
                 try:
                     
                     data = NegotiationSummary.objects.get(id=request.query_params['id'])
+                    if query_params.get('detail') == '1':
+                        if NegotiationSummary.objects.filter(opId=data.opId).exclude(pk=data.pk).exists():
+                            return response({'error': True, 'message': 'Hay resúmenes duplicados. Requieren conciliación.'}, 409)
+                        detail = PreOperation.objects.filter(opId=data.opId).select_related('emitter', 'payer').order_by('id').first()
+                        result = NegotiationSummaryReadOnlySerializer(data, context={'detail': True}).data
+                        result['hasDetail'] = bool(detail)
+                        result['emitterClient'] = detail.emitter_id if detail else None
+                        result['emitterType'] = checkTypeIdentity(detail.emitter.type_identity_id) if detail else ''
+                        result['payerType'] = checkTypeIdentity(detail.payer.type_identity_id) if detail else ''
+                        return response({'error': False, 'data': result}, 200)
                     serializer = NegotiationSummaryReadOnlySerializer(data)
-                    
                     return response({'error': False, 'data': serializer.data}, 200)
                 except NegotiationSummary.DoesNotExist:
                     # Handle case when NegotiationSummary is not found
@@ -376,132 +371,12 @@ class NegotiationSummaryAV(BaseAV):
                 
                 
                 # get the operation 
-                operation = PreOperation.objects.filter(opId=request.query_params['pdf'])
-                serializer   = PreOperationReadOnlySerializer(operation, many=True)
-                 #get the legal client of the emitter
-                legalRepresentative = LegalRepresentative.objects.filter(client=operation[0].emitter.id)
-                # get the negotiation Summary
                 negotiationSummary = NegotiationSummary.objects.get(opId=request.query_params['pdf'])
-                # get the emitter deposits
-                emitterDeposits = EmitterDeposit.objects.filter(operation__opId=request.query_params['pdf'])
-                pdf_totals = pdf_summary_totals(negotiationSummary, emitterDeposits)
-                # get the pending Accounts
-                pendingAccounts = PendingAccount.objects.filter(opId=request.query_params['pdf'])
-                data = {
-                'sellReport':{
-                    'opId': request.query_params['pdf'],
-                    'operations': len(serializer.data),
-                    'emitterName' : operation[0].emitter.first_name + ' ' + operation[0].emitter.last_name if operation[0].emitter.first_name else operation[0].emitter.social_reason,
-                    'emitterDocumentNumber': operation[0].emitter.document_number,
-                    'emitterTypeDocument': operation[0].emitter.type_identity.description,
-                    'emitterAddress': operation[0].emitter.address,
-                    'emitterEmail': operation[0].emitter.email,
-                    'emitterPhoneNumber': operation[0].emitter.phone_number,
-                    'emitterBroker': operation[0].emitter.broker.first_name + ' ' + operation[0].emitter.broker.last_name if operation[0].emitter.broker.first_name else operation[0].emitter.broker.social_reason,
-                    'bills' : 0,
-                    # Headers are persisted settlement values; the renderer
-                    # never derives them from detail rows.
-                    'sell': negotiationSummary.settledInvestorValue if negotiationSummary.settledInvestorValue is not None else negotiationSummary.investorValue,
-                    'nominal': negotiationSummary.settledValueToDiscount if negotiationSummary.settledValueToDiscount is not None else negotiationSummary.valueToDiscount,
-                    'future': negotiationSummary.settledFutureValue if negotiationSummary.settledFutureValue is not None else negotiationSummary.futureValue,
-                    'billsList' : [],
-                    'legalRepresentative': legalRepresentative[0].first_name + ' ' + legalRepresentative[0].last_name if legalRepresentative[0].first_name else legalRepresentative[0].social_reason,
-                    'legalRepresentativeDocumentNumber': legalRepresentative[0].document_number,
-                    'legalRepresentativeTypeDocument': legalRepresentative[0].type_identity.description,
-                    'legalRepresentativePhone': legalRepresentative[0].phone_number,
-                    'legalRepresentativeEmail': legalRepresentative[0].email,
-                },
-                "negotiationSummary":{
-                    'opId': negotiationSummary.opId,
-                    'date':  operation[0].opDate,
-                    'emitter': negotiationSummary.emitter,
-                    'emitterId': negotiationSummary.emitterId,
-                    'payer': negotiationSummary.payer,
-                    'payerId': negotiationSummary.payerId,
-                    'futureValue': negotiationSummary.settledFutureValue if negotiationSummary.settledFutureValue is not None else negotiationSummary.futureValue,
-                    'payedPercent': negotiationSummary.payedPercent,
-                    'valueToDiscount': negotiationSummary.settledValueToDiscount if negotiationSummary.settledValueToDiscount is not None else negotiationSummary.valueToDiscount,
-                    'discountTax': negotiationSummary.discountTax,
-                    'discountedDays': negotiationSummary.discountedDays,
-                    'SMDiscount': negotiationSummary.settledSMDiscount if negotiationSummary.settledSMDiscount is not None else negotiationSummary.SMDiscount,
-                    'investorValue': negotiationSummary.settledInvestorValue if negotiationSummary.settledInvestorValue is not None else negotiationSummary.investorValue,
-                    'investorDiscount': negotiationSummary.settledInvestorDiscount if negotiationSummary.settledInvestorDiscount is not None else negotiationSummary.investorDiscount,
-                    'commissionValueBeforeTaxes': negotiationSummary.settledCommissionValueBeforeTaxes if negotiationSummary.settledCommissionValueBeforeTaxes is not None else negotiationSummary.commissionValueBeforeTaxes,
-                    'operationValue': negotiationSummary.settledOperationValue if negotiationSummary.settledOperationValue is not None else negotiationSummary.operationValue,
-                    'tableCommission': negotiationSummary.settledTableCommission if negotiationSummary.settledTableCommission is not None else negotiationSummary.tableCommission,
-                    'iva': negotiationSummary.settledIva if negotiationSummary.settledIva is not None else negotiationSummary.iva,
-                    'retIva': negotiationSummary.settledRetIva if negotiationSummary.settledRetIva is not None else negotiationSummary.retIva,
-                    'retIca': negotiationSummary.settledRetIca if negotiationSummary.settledRetIca is not None else negotiationSummary.retIca,
-                    'retFte': negotiationSummary.settledRetFte if negotiationSummary.settledRetFte is not None else negotiationSummary.retFte,
-                    'billValue': negotiationSummary.settledBillValue if negotiationSummary.settledBillValue is not None else negotiationSummary.billValue,
-                    **pdf_totals,
-                    'observations': negotiationSummary.observations if negotiationSummary.observations else 'SIN OBSERVACIONES',
-                    'billId': negotiationSummary.billId,
-                    
-                },
-                'emitterDeposits': [],
-                'pendingAccounts': [],
-                }
-                
-                
-                for x in serializer.data:
-                    
-                   
-                    bill_id = x["bill"]["id"]
-                  
-                    operation_billid= PreOperation.objects.filter(bill_id= bill_id)
-        
-                    # Obtener el campo opExpiration
-                    
-                    
-                    data['sellReport']['bills']  += 1
-                    data['sellReport']['billsList'].append({
-                        'id': x['bill']['id'],
-                        'dateOP': datetime.strptime(x['opDate'],'%Y-%m-%d').strftime('%d/%m/%Y'),
-                        'probDate': x['probableDate'],
-                        'dateExp':(
-                        datetime.strptime(x['opExpiration'], '%Y-%m-%d').strftime('%d/%m/%Y')
-                        if ' ' not in x['opExpiration']
-                        else datetime.strptime(x['opExpiration'], '%Y-%m-%d %H:%M:%S').strftime('%d/%m/%Y')
-                    ),
-                        'doc': 'FACT',
-                        'number': x['bill']['billId'],
-                        'emitter': x['bill']['emitterName'],
-                        'payer': x['bill']['payerName'],
-                        'invTax': x['investorTax'],
-                        'daysOP': x['operationDays'],
-                        'VRBuy': x['settledPresentValueInvestor'] if x['settledPresentValueInvestor'] is not None else x['presentValueInvestor'],
-                        'VRFuture': x['settledPayedAmount'] if x['settledPayedAmount'] is not None else x['payedAmount'],
-                        'VRAmount': x['amount'],
-                        'totalGM': x['settledGM'] if x['settledGM'] is not None else x['GM'],
-                        'investor':x['investor'],
-                        'Desc':x['payedPercent'],
-                        'TasaDesc':x['discountTax'],
-                        'billFraction':x['billFraction'],
-                    })
-                
-                for x in emitterDeposits:
-                    data['emitterDeposits'].append({
-                        'beneficiary': x.beneficiary,
-                        'bankAccount':f'{x.bank.description} - {x.accountNumber}',
-                        'date': x.date,
-                        'amount': x.amount,
-                        'state':x.state,# este es el que permite tener los depositos que corresponden
-                    })
-
-                for x in pendingAccounts:
-                    data['pendingAccounts'].append({
-                        'description':x.description,
-                        'amount': x.amount,
-                        'date': x.date,
-                    })
-                
+                data = summary_context(negotiationSummary)
                 template = get_template('negotiationSummary.html')
              
 
-                # Asegúrate de que 'data' esté bien formado y sea un diccionario
-                context = data if isinstance(data, dict) else {'data': data}
-                html_content = template.render(context)  # Usar context en lugar de data directamente
+                html_content = template.render(data)
 
                 
 
@@ -545,8 +420,12 @@ class NegotiationSummaryAV(BaseAV):
                     return self.get_paginated_response(serializer.data)                
 
             return response({'error': False, 'data': data}, 200)
+        except NegotiationSummary.DoesNotExist:
+            return response({'error': True, 'message': 'Resumen inexistente.'}, 404)
         except PreOperation.DoesNotExist:
             return response({'error': False, 'message':'la operacion no existe'}, 404)
+        except NegotiationSummary.MultipleObjectsReturned:
+            return response({'error': True, 'message': 'Hay resúmenes duplicados. Requieren conciliación.'}, 409)
         except RiskProfile.DoesNotExist:
             return response({'error': False, 'message':'El Cliente no posee perfil de riesgo'}, 404)
         except Exception as e:
@@ -561,7 +440,7 @@ class NegotiationSummaryAV(BaseAV):
             serializer = NegotiationSummarySerializer(data=request.data, context={'request': request})
             if serializer.is_valid():
                 serializer.save()
-                return response({'error': False, 'message': 'Resumen de Negociación creado','data': request.data}, 200)
+                return response({'error': False, 'message': 'Resumen de negociación creado', 'data': serializer.data}, 200)
             else:
                 return response({'error': True, 'message': serializer.errors}, 400)
         except ValidationError as exc:
@@ -575,9 +454,14 @@ class NegotiationSummaryAV(BaseAV):
     @checkRole(['admin'])
     def delete(self, request, pk):
         try:
-            data = NegotiationSummary.objects.get(pk=pk)
-            data.delete()
+            with transaction.atomic():
+                data = NegotiationSummary.objects.select_for_update().get(pk=pk)
+                data.delete()
             return response({'error': False, 'message': 'Resumen de Negociación eliminado'}, 200)
+        except ProtectedError as exc:
+            return response({'error': True, 'message': exc.args[0]}, 409)
+        except NegotiationSummary.DoesNotExist:
+            return response({'error': True, 'message': 'Resumen inexistente.'}, 404)
         except Exception as e:
             return response({'error': True, 'message': str(e)}, 500)
 
@@ -586,6 +470,8 @@ class NegotiationSummaryAV(BaseAV):
     def patch(self, request, pk):
         try:
             data = NegotiationSummary.objects.get(pk=pk)
+            if NegotiationSummary.objects.filter(opId=data.opId).exclude(pk=pk).exists():
+                return response({'error': True, 'message': 'Hay resúmenes duplicados. Requieren conciliación.'}, 409)
             serializer = NegotiationSummarySerializer(data, data=request.data, context={'request': request}, partial=True)
             if serializer.is_valid():
                 serializer.save()

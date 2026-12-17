@@ -121,19 +121,7 @@ class LegalCLientSerializer(serializers.ModelSerializer):
             except Exception as e:
                     UserSerializer.Meta.model.objects.get(email=instance.email).delete()
                     raise serializers.ValidationError("Error al crear el cliente")
-        elif validated_data['status'] == 2:
-            try:
-                if instance.status == 0:
-                    # get the client
-                    client = Client.objects.get(email=instance.companyEmail)
-                    # delete the client
-                    client.delete()
-                    # delete the user 
-                    user = User.objects.get(email=instance.companyEmail)
-                    user.delete()
-            except Exception as e:
-                raise HttpException(400, str(e))
-
+        # Rechazar la solicitud no autoriza a borrar cuentas que coincidan por correo.
         return super().update(instance, validated_data)
 
 class LegalClientReadOnlySerializer(serializers.ModelSerializer):
@@ -293,19 +281,7 @@ class NaturalClientSerializer(serializers.ModelSerializer):
                         account.save()
                 else:
                     raise HttpException(400, str(user.errors))
-            elif validated_data['status'] == 2:
-                try:
-                    if instance.status == 0:
-                        # get the client
-                        client = Client.objects.get(email=instance.email)
-                        # delete the client
-                        client.delete()
-                        # delete the user 
-                        user = User.objects.get(email=instance.email)
-                        user.delete()
-                    #sendWhatsApp('Su solicitud de registro ha sido rechazada',instance.companyPhone)
-                except Exception as e:
-                    pass
+            # Una coincidencia de correo no demuestra propiedad del cliente.
             return super().update(instance, validated_data)
         except Exception as e:
             raise str(e)

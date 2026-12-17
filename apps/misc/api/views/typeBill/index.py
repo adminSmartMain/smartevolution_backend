@@ -59,7 +59,10 @@ class TypeBillAV(APIView):
             
         try:
             type_bill = TypeBill.objects.get(pk=pk)
+            from apps.bill.models import Bill
+            if Bill.objects.filter(typeBill=type_bill).exists():
+                return response({'error': 'El tipo está asociado a facturas.'}, 409)
             type_bill.delete()
-            return response(status=status.HTTP_204_NO_CONTENT)
+            return response(None, status=status.HTTP_204_NO_CONTENT)
         except TypeBill.DoesNotExist:
             return response({'error': 'TypeBill no encontrado'}, status=status.HTTP_404_NOT_FOUND)

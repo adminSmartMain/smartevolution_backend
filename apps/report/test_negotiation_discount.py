@@ -9,7 +9,7 @@ from apps.report.api.serializers.negotiationSummary.index import NegotiationSumm
 def discount(pk, amount):
     return SimpleNamespace(pk=pk, amount=amount, description='Abono', date=None,
                            third_id=None, accountingControl_id=None, typeExpenditure_id=None,
-                           updated_at=None, delete=MagicMock())
+                           updated_at=None, delete=MagicMock(), save=MagicMock())
 
 
 class DiscountUpdateTests(SimpleTestCase):
@@ -21,9 +21,9 @@ class DiscountUpdateTests(SimpleTestCase):
         )
         self.user = SimpleNamespace(id='user', email='user@example.com')
 
-    def run_update(self, incoming, existing=(), deposits=(), expected=None, **changes):
+    def run_update(self, incoming, existing=(), deposits=(), expected=None, removed=(), **changes):
         request = SimpleNamespace(user=self.user, data={
-            'pendingAccounts': incoming,
+            'pendingAccounts': incoming, 'removedPendingAccountIds': list(removed),
             'expectedPendingAccounts': expected if expected is not None else [
                 {'id': item.pk, 'updated_at': None} for item in existing],
         })
@@ -58,6 +58,18 @@ class DiscountUpdateTests(SimpleTestCase):
         self.assertEqual(result.billId, 'FE-0012A')
         self.assertNotIn('billId', result.save.call_args.kwargs['update_fields'])
 
+    def test_editing_metadata_does_not_rewrite_discounts_or_settle_again(self):
+        item = discount('existing', 1000)
+        result, audit = self.run_update([{'id': 'existing', 'amount': 1000}], [item], billId='FE-9')
+        self.assertEqual(result.save.call_args.kwargs['update_fields'], ['billId', 'updated_at', 'user_updated_at'])
+        item.save.assert_not_called()
+        audit.objects.create.assert_not_called()
+
+    def test_adjustment_affects_pending_and_is_audited(self):
+        result, audit = self.run_update([], manualAdjustment=1)
+        self.assertEqual(result.pendingToDeposit, 28999999)
+        audit.objects.create.assert_called_once()
+
     def test_invoice_prefix_alone_is_empty(self):
         for number in ('FE-', ''):
             serializer = NegotiationSummarySerializer(data={'billId': number}, partial=True)
@@ -85,9 +97,14 @@ class DiscountUpdateTests(SimpleTestCase):
 
     def test_delete_discount_and_recalculate(self):
         item = discount('existing', 1000)
-        result, audit = self.run_update([], [item])
+        with self.assertRaises(ValidationError):
+            self.run_update([], [item])
+        item.save.assert_not_called()
+        result, audit = self.run_update([], [item], removed=['existing'])
         self.assertEqual(result.totalDiscounts, 0)
-        item.delete.assert_called_once()
+        item.delete.assert_not_called()
+        self.assertFalse(item.state)
+        item.save.assert_called_once()
         audit.objects.create.assert_called_once()
 
     def test_edit_after_deposit_can_produce_negative_balance(self):

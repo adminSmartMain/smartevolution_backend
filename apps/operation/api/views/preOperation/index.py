@@ -774,6 +774,9 @@ class PreOperationAV(BaseAV):
     @checkRole(['admin'])
     def patch(self, request, pk):
         try:
+            if ('opId' in request.data and 'massive' not in request.data and 'massiveByInvestor' not in request.data
+                    and str(request.data['opId']) != str(PreOperation.objects.get(pk=pk).opId)):
+                return response({'error': True, 'message': 'No se puede cambiar el número de operación.'}, 400)
             if request.data['billCode'] != '':
               
                 emitter = Client.objects.get(pk=request.data['emitter'])
@@ -898,14 +901,18 @@ class PreOperationAV(BaseAV):
     @checkRole(['admin'])
     def delete(self, request, pk):
         try:
-            preOperation       = PreOperation.objects.get(id=pk)
-            # return the balance to the client
-            preOperation.bill.currentBalance   += preOperation.amount
-            #preOperation.clientAccount.balance += preOperation.payedAmount
-            preOperation.bill.save()
-            #preOperation.clientAccount.save()
-            preOperation.delete()
-            return response({'error': False, 'message': 'operacion eliminada'}, 200)
+            from django.db.models.deletion import ProtectedError
+            with transaction.atomic():
+                detail = PreOperation.objects.select_for_update().get(id=pk)
+                if detail.status == 1:
+                    return response({'error': True, 'message': 'No se puede eliminar una operación aprobada.'}, 409)
+                bill = Bill.objects.select_for_update().get(pk=detail.bill_id)
+                detail.delete()
+                bill.currentBalance += detail.amount
+                bill.save(update_fields=['currentBalance'])
+            return response({'error': False, 'message': 'Operación eliminada'}, 200)
+        except ProtectedError as exc:
+            return response({'error': True, 'message': exc.args[0]}, 409)
         except PreOperation.DoesNotExist:
             return response({'error': True, 'message': 'operacion no encontrada'}, 404)
         except Exception as e:
